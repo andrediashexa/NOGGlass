@@ -90,9 +90,13 @@ fn parse_peer_row(line: &str) -> Option<BgpPeerSummary> {
         return None;
     }
 
-    // A session row starts with the peer address.
-    let peer_ip = fields[0];
-    peer_ip.parse::<std::net::IpAddr>().ok()?;
+    // A session row starts with the peer address. FRR decorates it with the
+    // peer's hostname when the RFC 6790 capability is in play
+    // (`name(10.0.0.1)` or `10.0.0.1(name)`, `bgp default show-hostname`);
+    // parse_hop strips the decoration and the row carries the bare address.
+    // The old strict parse dropped decorated rows whole — six healthy peers
+    // went missing from one fabric router's summary.
+    let peer_ip = crate::driver::parse_hop(fields[0])?.to_string();
 
     // The peer AS is the first number after the address that could be one.
     // What sits in between differs by platform: Cisco and Huawei print a
@@ -202,7 +206,7 @@ fn parse_peer_row(line: &str) -> Option<BgpPeerSummary> {
     };
 
     Some(BgpPeerSummary {
-        peer_ip: peer_ip.to_string(),
+        peer_ip,
         peer_as,
         state,
         uptime,
@@ -274,6 +278,28 @@ Neighbor        V           AS MsgRcvd MsgSent   TblVer  InQ OutQ Up/Down  State
         assert_eq!(down.state, "Idle");
         assert_eq!(down.prefixes_received, 0);
         assert_eq!(down.uptime, "never");
+    }
+
+    /// FRR with `bgp default show-hostname` + the RFC 6790 hostname
+    /// capability decorates the summary's Neighbor column with the
+    /// peer's hostname — `name(192.0.2.3)` or `192.0.2.3(name)`. The
+    /// strict parse dropped those rows whole; the decoration is now
+    /// stripped and the row carries the bare address.
+    #[test]
+    fn reads_hostname_decorated_peer_rows() {
+        let raw = "\
+r3.example.com(198.51.100.201)   4      65001        15      15        0    0    0 00:04:12          15        5
+192.0.2.3(r1.example.com)   4      65002         0       0        0    0    0      never        Idle        0
+";
+        let result = parse(raw);
+        assert_eq!(result.peers.len(), 2, "decorated rows must not be dropped");
+        assert_eq!(result.peers[0].peer_ip, "198.51.100.201");
+        assert_eq!(result.peers[0].peer_as, 65001);
+        assert_eq!(result.peers[0].state, "Established");
+        assert_eq!(result.peers[0].uptime, "00:04:12");
+        assert_eq!(result.peers[1].peer_ip, "192.0.2.3");
+        assert_eq!(result.peers[1].peer_as, 65002);
+        assert_eq!(result.peers[1].state, "Idle");
     }
 
     /// The trap this module exists for: a parser looking for "Established"

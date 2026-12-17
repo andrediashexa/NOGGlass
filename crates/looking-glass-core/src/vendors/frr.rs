@@ -221,4 +221,43 @@ traceroute to 198.51.100.1 (198.51.100.1), 30 hops max, 60 byte packets
 
         assert!(FrrDriver.parse_ping("ping: unknown host\n").is_err());
     }
+
+    // FRR >= 8.5 with the RFC 6790 hostname capability (`bgp default
+    // show-hostname` + `bgp default show-nexthop-hostname`) decorates
+    // every next hop and peer as `IP(hostname)`; the strict hop parse
+    // dropped decorated paths whole and answered "no route" for a prefix
+    // the router held paths for. The decoration is stripped, and the
+    // FRR 10.x `AddPath ID:` line is ignored.
+    #[test]
+    fn parses_hostname_decorated_detail() {
+        let raw = r#"BGP routing table entry for 203.0.113.0/24, version 24
+Paths: (2 available, best #1, table default)
+  65001
+    192.0.2.3(r1.example.com) from r1.example.com(192.0.2.3) (192.0.2.253)
+      Origin incomplete, metric 0, localpref 183, valid, external, multipath, best (Peer Type)
+      Last update: Thu Dec 17 00:00:13 2026
+  65002 65001
+    198.51.100.201(r3.example.com) from r3.example.com(198.51.100.201) (192.0.2.251)
+      Origin incomplete, localpref 171, valid, internal
+      AddPath ID: RX 136, TX-All 0 TX-Best-Per-AS 0 TX-Best-Selected 0
+      Last update: Thu Dec 17 00:00:14 2026
+"#;
+        let result = FrrDriver
+            .parse_bgp_route(raw)
+            .expect("decorated detail parses");
+
+        assert_eq!(result.paths.len(), 2);
+        let best = result.best().expect("best path");
+        assert_eq!(best.prefix.unwrap().to_string(), "203.0.113.0/24");
+        assert_eq!(best.next_hop.unwrap().to_string(), "192.0.2.3");
+        assert_eq!(best.peer.unwrap().to_string(), "192.0.2.3");
+        assert_eq!(best.as_path, vec![65001]);
+        assert_eq!(best.local_pref, Some(183));
+        assert!(best.is_best);
+
+        let relayed = &result.paths[1];
+        assert_eq!(relayed.as_path, vec![65002, 65001]);
+        assert_eq!(relayed.local_pref, Some(171));
+        assert!(!relayed.is_best);
+    }
 }
