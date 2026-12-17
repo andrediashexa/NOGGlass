@@ -221,4 +221,95 @@ traceroute to 198.51.100.1 (198.51.100.1), 30 hops max, 60 byte packets
 
         assert!(FrrDriver.parse_ping("ping: unknown host\n").is_err());
     }
+
+    // The table form marks an installed multipath sibling with the `m`
+    // status flag (the legend reads `m multipath`); the detail form uses
+    // the word on the attribute line (see reads_the_multipath_flag).
+    #[test]
+    fn reads_the_multipath_status_flag_from_tables() {
+        let raw = r#"   Network          Next Hop            Metric LocPrf Weight Path
+*>  198.51.100.0/24  192.0.2.254             10    150      0 65100 65500 i
+*   198.51.100.0/24  192.0.2.253             10    150      0 65100 65500 i
+* m 198.51.100.0/24  192.0.2.252             10    150      0 65100 65500 i
+"#;
+        let result = FrrDriver
+            .parse_bgp_route(raw)
+            .expect("multipath table parses");
+
+        assert_eq!(result.paths.len(), 3);
+        assert!(!result.paths[0].is_multipath);
+        assert!(!result.paths[1].is_multipath);
+        assert!(result.paths[2].is_multipath, "the `m` flag marks it");
+        assert!(!result.paths[2].is_best);
+        // The flag sits where the status column sits: the numeric columns
+        // must not shift on the decorated row.
+        assert_eq!(result.paths[2].next_hop.unwrap().to_string(), "192.0.2.252");
+        assert_eq!(result.paths[2].med, Some(10));
+        assert_eq!(result.paths[2].local_pref, Some(150));
+        assert_eq!(result.paths[2].as_path, vec![65100, 65500]);
+    }
+
+    // BGP multipath: the router installs several equal-preference paths for
+    // one prefix (the FIB carries both next hops), and the detail output
+    // marks every installed path with the `multipath` word — not only the
+    // best. Before this the flag was dropped on the floor: the table and
+    // the graph could not tell an installed sibling from a merely-considered
+    // alternative, and a multipath fabric prefix looked like a single-path
+    // one. The sanitized shape below mirrors a real FRR 10.x answer
+    // (hostname decoration omitted — tolerating `IP(hostname)` next hops
+    // is a separate change): the best and its sibling carry `multipath`,
+    // the inferior relay path does not.
+    #[test]
+    fn reads_the_multipath_flag() {
+        let raw = r#"BGP routing table entry for 203.0.113.110/32, version 22292
+Paths: (3 available, best #1, table default)
+  65001 65011 65091
+    192.0.2.81 from 192.0.2.81 (192.0.2.19)
+      Origin incomplete, localpref 267, valid, external, multipath, best (Local Pref)
+      Community: 65001:100
+      AddPath ID: RX 0, TX-All 125 TX-Best-Per-AS 0 TX-Best-Selected 0
+      Advertised to: 192.0.2.25 192.0.2.5
+      Last update: Thu Dec 17 00:00:16 2026
+  65001 65021 65091
+    192.0.2.79 from 192.0.2.79 (192.0.2.18)
+      Origin incomplete, localpref 267, valid, external, multipath
+      Community: 65001:100
+      AddPath ID: RX 0, TX-All 124 TX-Best-Per-AS 0 TX-Best-Selected 0
+      Last update: Wed Dec 16 21:02:39 2026
+  65002 65014 65011 65091
+    192.0.2.71 from 192.0.2.71 (192.0.2.20)
+      Origin incomplete, localpref 266, valid, external
+      Community: 65001:100 65002:300
+      AddPath ID: RX 0, TX-All 32 TX-Best-Per-AS 0 TX-Best-Selected 0
+      Last update: Tue Dec 15 00:21:30 2026
+"#;
+        let result = FrrDriver
+            .parse_bgp_route(raw)
+            .expect("multipath detail parses");
+
+        assert_eq!(result.paths.len(), 3);
+
+        let best = result.best().expect("best path");
+        assert!(best.is_best);
+        assert!(best.is_multipath, "the best path is installed too");
+        assert_eq!(best.next_hop.unwrap().to_string(), "192.0.2.81");
+        assert_eq!(best.local_pref, Some(267));
+
+        let sibling = &result.paths[1];
+        assert!(
+            sibling.is_multipath,
+            "the equal-preference sibling is installed"
+        );
+        assert!(!sibling.is_best);
+        assert_eq!(sibling.next_hop.unwrap().to_string(), "192.0.2.79");
+        assert_eq!(sibling.local_pref, Some(267));
+
+        let inferior = &result.paths[2];
+        assert!(
+            !inferior.is_multipath,
+            "a merely-considered path is not installed"
+        );
+        assert!(!inferior.is_best);
+        assert_eq!(inferior.local_pref, Some(266));
+    }
 }

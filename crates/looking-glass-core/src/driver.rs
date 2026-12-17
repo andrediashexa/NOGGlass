@@ -249,6 +249,13 @@ pub struct BgpPath {
     pub is_best: bool,
     /// The router considers the path valid (the `*` flag in most CLIs).
     pub is_valid: Option<bool>,
+    /// The router installed this path as well: BGP multipath carries
+    /// several equal-preference next hops for one prefix in the FIB.
+    /// A multipath sibling is NOT the best path — the best is one of the
+    /// installed set, the others are its equals. Drivers that cannot see
+    /// the flag leave it false (ADR-0006: absent means absent).
+    #[serde(default)]
+    pub is_multipath: bool,
     pub as_path: Vec<u32>,
     pub local_pref: Option<u32>,
     pub med: Option<u32>,

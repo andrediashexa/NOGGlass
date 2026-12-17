@@ -822,6 +822,10 @@ function renderTable(paths) {
   for (const path of paths) {
     const row = document.createElement("tr");
     row.dataset.best = String(path.is_best);
+    // Multipath siblings are installed in the FIB too (the router prints
+    // `multipath` on every installed path, not only the best) — the CSS
+    // highlights the row with its own accent so operators see them.
+    row.dataset.multipath = String(Boolean(path.is_multipath));
 
     const cells = [
       (cell) => valueOrUnknown(cell, path.prefix),
@@ -901,13 +905,17 @@ function renderGraph(paths) {
   // Deduplicate identical topological AS-paths.
   // Multiple BGP routes often share the exact same AS-path (e.g. multipath / multi-peer).
   // If any route with this AS-path is marked as best, preserve `is_best: true` on the topological path.
+  // Same for `is_multipath`: one installed sibling is enough to draw the
+  // edge as installed (solid), even if the duplicate kept in the map was not.
   const uniquePathsMap = new Map();
   for (const p of cleanPathsRaw) {
     const key = p.hops.join(" ");
     if (!uniquePathsMap.has(key)) {
       uniquePathsMap.set(key, { ...p });
-    } else if (p.is_best) {
-      uniquePathsMap.get(key).is_best = true;
+    } else {
+      const kept = uniquePathsMap.get(key);
+      if (p.is_best) kept.is_best = true;
+      if (p.is_multipath) kept.is_multipath = true;
     }
   }
 
@@ -1137,10 +1145,12 @@ function renderGraph(paths) {
     return element;
   };
 
-  // 5. Edges: draw alternative/backup paths first, best path last so it renders cleanly on top
-  const sortedPaths = [...cleanPaths].sort(
-    (a, b) => (a.is_best ? 1 : 0) - (b.is_best ? 1 : 0),
-  );
+  // 5. Edges: draw alternative/backup paths first, multipath siblings next,
+  // best path last so it renders cleanly on top. Installed paths (best or
+  // multipath — the FIB carries both) get solid strokes; merely-considered
+  // alternatives stay dashed.
+  const edgeWeight = (p) => (p.is_best ? 2 : p.is_multipath ? 1 : 0);
+  const sortedPaths = [...cleanPaths].sort((a, b) => edgeWeight(a) - edgeWeight(b));
 
   for (const path of sortedPaths) {
     for (let i = 0; i < path.hops.length - 1; i += 1) {
@@ -1201,14 +1211,26 @@ function renderGraph(paths) {
         }
       }
 
+      // Installed = in the FIB: the best path and its multipath siblings.
+      // Multipath gets its own accent so the installed set is visible at a
+      // glance without competing with the (pulsing) best path.
+      const installed = path.is_best || path.is_multipath;
       draw("path", {
         d,
         fill: "none",
-        stroke: path.is_best ? "var(--accent-best)" : "var(--accent-backup)",
-        "stroke-width": path.is_best ? 3 : 1.5,
-        "stroke-dasharray": path.is_best ? "none" : "6 6",
-        opacity: path.is_best ? 1 : 0.55,
-        class: path.is_best ? "edge-best" : "edge-backup",
+        stroke: path.is_best
+          ? "var(--accent-best)"
+          : path.is_multipath
+            ? "var(--accent-multipath)"
+            : "var(--accent-backup)",
+        "stroke-width": installed ? 3 : 1.5,
+        "stroke-dasharray": installed ? "none" : "6 6",
+        opacity: installed ? 1 : 0.55,
+        class: path.is_best
+          ? "edge-best"
+          : path.is_multipath
+            ? "edge-multipath"
+            : "edge-backup",
       });
     }
   }

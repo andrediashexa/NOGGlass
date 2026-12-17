@@ -59,6 +59,7 @@ Every driver SHALL return the same model, whatever the vendor:
 | `paths[].as_path` | List of AS numbers, ordered |
 | `paths[].next_hop`, `paths[].peer` | Addresses as typed values |
 | `paths[].is_best`, `paths[].is_valid` | Selection flags |
+| `paths[].is_multipath` | Installed in the FIB as an equal-preference sibling of the best path (BGP multipath) |
 | `paths[].local_pref`, `med`, `weight`, `origin` | Selection attributes, nullable |
 | `paths[].communities` | Standard, extended and large, raw plus decoded |
 | `paths[].rpki` | `valid`, `invalid`, `not_found` or `unknown` |

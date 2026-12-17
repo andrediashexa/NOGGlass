@@ -208,6 +208,10 @@ fn read_attributes(line: &str, path: &mut BgpPath) {
             (Some("weight"), Some(value)) => path.weight = value.parse().ok(),
             (Some("valid"), _) => path.is_valid = Some(true),
             (Some("best"), _) => path.is_best = true,
+            // FRR detail prints the multipath selection as a word on the
+            // attribute line (`valid, external, multipath, best (Peer Type)`);
+            // IOS marks it with the `m` status flag the table reader sees.
+            (Some("multipath"), _) => path.is_multipath = true,
             _ => {}
         }
     }

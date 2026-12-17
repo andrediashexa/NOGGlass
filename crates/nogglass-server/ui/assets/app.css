@@ -4,6 +4,7 @@
   --bg-card: rgba(13, 20, 31, 0.75);
   --border-card: rgba(30, 58, 86, 0.6);
   --accent-best: #00ff88;
+  --accent-multipath: #facc15;
   --accent-backup: #00e5ff;
   --accent-local: #ff5722;
   --accent-transit: #c084fc;
@@ -44,6 +45,7 @@ html[data-theme="light"] {
   --bg-card: rgba(255, 255, 255, 0.90);
   --border-card: rgba(203, 213, 225, 0.85);
   --accent-best: #059669;
+  --accent-multipath: #ca8a04;
   --accent-backup: #0284c7;
   --accent-local: #ea580c;
   --accent-transit: #7c3aed;
@@ -263,6 +265,9 @@ html[data-theme="light"] #mock-warning {
 table { border-collapse: collapse; width: 100%; font: 13px var(--font-mono); }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border-card); white-space: nowrap; }
 th { color: var(--text-muted); font: 600 12px var(--font-sans); text-transform: uppercase; letter-spacing: 0.06em; }
+/* Multipath rows are installed in the FIB next to the best path, so they
+   get their own highlight; the best rule below wins where both are true. */
+tr[data-multipath="true"] td { color: var(--accent-multipath); }
 tr[data-best="true"] td { color: var(--accent-best); }
 td.unknown { color: var(--text-muted); font-style: italic; }
 

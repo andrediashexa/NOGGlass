@@ -112,7 +112,9 @@ Rendered as three things: the **graph**, the **path table**, and the **global
 view**.
 
 **The graph** draws the local router on the left, the origin AS on the right,
-transit in between. The best path is a solid line; alternatives are dashed. The
+transit in between. The best path is a solid line; multipath siblings — the
+other paths the router installed in the FIB — are solid in their own accent,
+and mere alternatives are dashed. The
 RPKI state sits under the origin AS, because that is what it describes — the
 origin, not the path.
 
