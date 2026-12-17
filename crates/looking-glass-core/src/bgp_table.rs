@@ -168,10 +168,10 @@ pub fn parse(raw: &str) -> BgpRouteResult {
         }
 
         // Status flags are the leading non-alphanumeric characters plus the
-        // internal/external marker.
+        // internal/external marker and the multipath `m`.
         let flags: String = body
             .chars()
-            .take_while(|c| matches!(c, '*' | '>' | 'r' | 's' | 'd' | 'h' | 'i' | 'S' | ' '))
+            .take_while(|c| matches!(c, '*' | '>' | 'r' | 's' | 'd' | 'h' | 'i' | 'S' | 'm' | ' '))
             .collect();
         let rest = &body[flags.len()..];
         let mut fields = rest.split_whitespace();
@@ -250,6 +250,9 @@ pub fn parse(raw: &str) -> BgpRouteResult {
             next_hop: next_hop_text.and_then(parse_hop),
             is_best: flags.contains('>'),
             is_valid: Some(flags.contains('*')),
+            // `m multipath` in the status legend (IOS-XE, FRR): the row is
+            // one of the equal-preference paths installed in the FIB.
+            is_multipath: flags.contains('m'),
             as_path,
             // Positional: metric, then local preference, then weight.
             med: numbers.first().copied().flatten(),
