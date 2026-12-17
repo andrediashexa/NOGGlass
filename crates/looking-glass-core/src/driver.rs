@@ -291,7 +291,40 @@ pub fn parse_network(text: &str) -> Option<IpNet> {
 /// Parses a next hop or peer address, returning `None` for anything that is not
 /// an address — including vendor placeholders such as `0.0.0.0` for locally
 /// originated routes, which is not a reachable next hop.
+///
+/// Routers decorate addresses with the peer's hostname when the RFC 6790
+/// hostname capability is in play (FRR: `bgp default show-hostname` /
+/// `bgp default show-nexthop-hostname`): route detail prints
+/// `10.0.0.1(name)` — address first — while summary and table columns print
+/// `name(10.0.0.1)` — hostname first. The decoration is stripped before the
+/// strict parse; a bare address still parses directly, and `0.0.0.0` still
+/// reads as "not a next hop". Before this, every decorated token parsed as
+/// `None` and the path around it was silently dropped: a fabric router
+/// answered "no route" for a prefix it held six paths for.
 pub fn parse_hop(text: &str) -> Option<IpAddr> {
+    let text = text.trim();
+    if let Some(ip) = parse_hop_address(text) {
+        return Some(ip);
+    }
+    // `10.0.0.1(name)` — the address sits before the decoration.
+    if let Some((before, _)) = text.split_once('(') {
+        if let Some(ip) = parse_hop_address(before) {
+            return Some(ip);
+        }
+    }
+    // `name(10.0.0.1)` — the address sits inside the decoration.
+    if let Some((_, after)) = text.split_once('(') {
+        if let Some(inner) = after.strip_suffix(')') {
+            if let Some(ip) = parse_hop_address(inner) {
+                return Some(ip);
+            }
+        }
+    }
+    None
+}
+
+/// A strict reachable address, or `None` (unparsable text, or `0.0.0.0`).
+fn parse_hop_address(text: &str) -> Option<IpAddr> {
     let ip: IpAddr = text.trim().parse().ok()?;
     if ip.is_unspecified() {
         None
@@ -381,4 +414,38 @@ pub trait VendorDriver: Send + Sync {
     fn parse_traceroute(&self, raw: &str) -> Result<TracerouteResult, DriverError>;
     fn parse_bgp_route(&self, raw: &str) -> Result<BgpRouteResult, DriverError>;
     fn parse_bgp_summary(&self, raw: &str) -> Result<BgpSummaryResult, DriverError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bare addresses parse directly; RFC 6790 hostname decorations are
+    /// stripped in both orders (`IP(name)` route detail, `name(IP)` summary
+    /// and table columns); placeholders and garbage stay rejected.
+    #[test]
+    fn parse_hop_reads_bare_and_decorated_addresses() {
+        // Bare.
+        assert_eq!(parse_hop("192.0.2.1"), Some(IpAddr::from([192, 0, 2, 1])));
+        assert_eq!(
+            parse_hop("  2001:db8::1  "),
+            Some("2001:db8::1".parse().unwrap())
+        );
+        // FRR route detail with the hostname capability: address first.
+        assert_eq!(
+            parse_hop("192.0.2.3(r1.example.com)"),
+            Some(IpAddr::from([192, 0, 2, 3]))
+        );
+        // FRR summary / table columns: hostname first.
+        assert_eq!(
+            parse_hop("r3.example.com(198.51.100.201)"),
+            Some(IpAddr::from([198, 51, 100, 201]))
+        );
+        // Placeholders and garbage stay rejected (ADR-0006).
+        assert_eq!(parse_hop("0.0.0.0"), None);
+        assert_eq!(parse_hop("Local"), None);
+        assert_eq!(parse_hop(""), None);
+        assert_eq!(parse_hop("(no address)"), None);
+        assert_eq!(parse_hop("name(name)"), None);
+    }
 }
