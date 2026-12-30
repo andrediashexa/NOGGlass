@@ -252,6 +252,8 @@ pub struct BgpPath {
     pub as_path: Vec<u32>,
     pub local_pref: Option<u32>,
     pub med: Option<u32>,
+    /// Interior cost to the BGP next hop, distinct from MED.
+    pub igp_metric: Option<u32>,
     pub weight: Option<u32>,
     /// The route age or duration since learned/installed, as reported by the router.
     pub age: Option<String>,
