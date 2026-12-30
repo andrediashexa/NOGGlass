@@ -102,8 +102,14 @@ impl VendorDriver for OcNosSpDriver {
             }
 
             if path.next_hop.is_none() && path.as_path.is_empty() &&
-                path.local_pref.is_none() {
-                unreadable += 1;
+                path.local_pref.is_none() && path.igp_metric.is_none() {
+                // Ignore the route header before the first path record. Only
+                // count a block as unreadable when it resembles a path record.
+                if has_flag(&text, "valid") || text.to_ascii_lowercase().contains("nexthop") ||
+                    text.to_ascii_lowercase().contains("as_path") ||
+                    text.to_ascii_lowercase().contains("localpref") {
+                    unreadable += 1;
+                }
             } else {
                 paths.push(path);
             }
@@ -173,6 +179,61 @@ mod tests {
             parse_next_hop("Nexthop: 2001:4860:1:1::2fda(fe80::2e4c:15ff:fe5a:685a)").unwrap().to_string(),
             "2001:4860:1:1::2fda"
         );
+    }
+
+    #[test]
+    fn parses_multiple_ipv4_paths_and_keeps_med_separate_from_igp_metric() {
+        let raw = r#"BGP routing table entry for 8.8.8.0/24
+Paths: 2 available
+AS_PATH: 15169
+Nexthop: 74.125.119.156
+LocalPref: 610
+MED: 0
+IGP metric: 0
+Origin: IGP, metric 0
+valid, external, best
+Community: 65534:20547
+AS_PATH: 214292 15169
+Nexthop: 80.92.113.70
+LocalPref: 510
+MED: 100
+IGP metric: 20001
+Origin: IGP, metric 100
+valid, internal
+Community: 65534:34343
+Large Community: 6695:1911:90
+"#;
+        let result = OcNosSpDriver.parse_bgp_route(raw).unwrap();
+        assert_eq!(result.paths.len(), 2);
+        assert_eq!(result.best().unwrap().next_hop.unwrap().to_string(), "74.125.119.156");
+        assert_eq!(result.paths[0].as_path, vec![15169]);
+        assert_eq!(result.paths[0].local_pref, Some(610));
+        assert_eq!(result.paths[0].med, Some(0));
+        assert_eq!(result.paths[0].igp_metric, Some(0));
+        assert_eq!(result.paths[1].as_path, vec![214292, 15169]);
+        assert_eq!(result.paths[1].next_hop.unwrap().to_string(), "80.92.113.70");
+        assert_eq!(result.paths[1].med, Some(100));
+        assert_eq!(result.paths[1].igp_metric, Some(20001));
+        assert!(result.paths[1].communities.iter().any(|c| c.kind == crate::driver::CommunityKind::Large));
+    }
+
+    #[test]
+    fn parses_ipv6_global_next_hop_and_keeps_rr_peer_out_of_next_hop() {
+        let raw = r#"BGP routing table entry for 2001:4860::/32
+AS_PATH: 15169
+Nexthop: IPv6=(2001:4860:1:1::2fda) Link-local=(fe80::2e4c:15ff:fe5a:685a)
+LocalPref: 610
+MED: 0
+IGP metric: 0
+Origin: IGP, metric 0
+valid, external, best
+Community: 65534:20547
+"#;
+        let result = OcNosSpDriver.parse_bgp_route(raw).unwrap();
+        assert_eq!(result.paths.len(), 1);
+        assert_eq!(result.paths[0].prefix.unwrap().to_string(), "2001:4860::/32");
+        assert_eq!(result.paths[0].next_hop.unwrap().to_string(), "2001:4860:1:1::2fda");
+        assert_eq!(result.paths[0].igp_metric, Some(0));
     }
 
     #[test]
