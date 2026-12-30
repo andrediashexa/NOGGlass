@@ -10,12 +10,12 @@ pub struct OcNosSpDriver;
 impl VendorDriver for OcNosSpDriver {
     fn vendor_name(&self) -> &'static str { "ocnos_sp" }
 
-    fn parse_ping(&self, _raw: &str) -> Result<PingResult, DriverError> {
-        Err(DriverError::Unsupported { vendor: self.vendor_name(), query: "ping" })
+    fn parse_ping(&self, raw: &str) -> Result<PingResult, DriverError> {
+        crate::ping::parse(raw)
     }
 
-    fn parse_traceroute(&self, _raw: &str) -> Result<TracerouteResult, DriverError> {
-        Err(DriverError::Unsupported { vendor: self.vendor_name(), query: "traceroute" })
+    fn parse_traceroute(&self, raw: &str) -> Result<TracerouteResult, DriverError> {
+        Ok(crate::traceroute::parse("", raw))
     }
 
     fn parse_bgp_route(&self, raw: &str) -> Result<BgpRouteResult, DriverError> {
@@ -168,6 +168,39 @@ fn parse_next_hop(line: &str) -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_ocnos_ping_summary() {
+        let raw = r#"PING 192.0.2.10 (192.0.2.10) 56(84) bytes of data.
+64 bytes from 192.0.2.10: icmp_seq=1 ttl=64 time=0.032 ms
+64 bytes from 192.0.2.10: icmp_seq=2 ttl=64 time=0.035 ms
+
+--- 192.0.2.10 ping statistics ---
+5 packets transmitted, 5 received, 0% packet loss, time 4000ms
+rtt min/avg/max/mdev = 0.032/0.034/0.036/0.006 ms
+"#;
+        let result = OcNosSpDriver.parse_ping(raw).unwrap();
+        assert_eq!(result.packets_sent, 5);
+        assert_eq!(result.packets_received, 5);
+        assert_eq!(result.packet_loss_percent, 0.0);
+        assert_eq!(result.avg_rtt_ms, Some(0.034));
+    }
+
+    #[test]
+    fn parses_ocnos_ipv6_traceroute_and_silent_hops() {
+        let raw = r#"traceroute to 2001:db8::10 (2001:db8::10), 30 hops max, 38 byte packets
+1 2001:db8::1 (2001:db8::1) 0.386 ms 0.315 ms 0.293 ms
+2 * * *
+3 2001:db8::10 (2001:db8::10) 1.944 ms 1.497 ms 1.296 ms
+"#;
+        let result = OcNosSpDriver.parse_traceroute(raw).unwrap();
+        assert_eq!(result.hops.len(), 3);
+        assert_eq!(result.hops[0].ip.as_deref(), Some("2001:db8::1"));
+        assert_eq!(result.hops[0].rtt_ms, vec![0.386, 0.315, 0.293]);
+        assert_eq!(result.hops[1].hop, 2);
+        assert_eq!(result.hops[1].ip, None);
+        assert_eq!(result.hops[2].hop, 3);
+    }
 
     #[test]
     fn ipv6_next_hop_prefers_global_over_link_local() {
