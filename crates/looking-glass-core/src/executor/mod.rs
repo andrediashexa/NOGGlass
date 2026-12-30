@@ -21,7 +21,7 @@ use crate::inventory::{Inventory, Router};
 use crate::target::QueryLimits;
 use crate::vendors::{
     AristaDriver, BirdDriver, CiscoDriver, DatacomDriver, FrrDriver, HuaweiVrpDriver,
-    JuniperDriver, MikrotikDriver, MockDriver, NokiaSrosDriver, MOCK_VENDOR,
+    JuniperDriver, MikrotikDriver, MockDriver, NokiaSrosDriver, OcNosSpDriver, MOCK_VENDOR,
 };
 use std::collections::HashMap;
 use std::fmt;
@@ -450,6 +450,7 @@ pub fn driver_for(vendor: &str) -> Option<Box<dyn VendorDriver>> {
         "cisco_iosxr" => Box::new(CiscoDriver::new(true)),
         "juniper_junos" => Box::new(JuniperDriver),
         "nokia_sros" => Box::new(NokiaSrosDriver),
+        "ocnos_sp" => Box::new(OcNosSpDriver),
         "mikrotik_routeros" => Box::new(MikrotikDriver),
         "datacom_dmos" => Box::new(DatacomDriver),
         "bird_routing_daemon" => Box::new(BirdDriver),
