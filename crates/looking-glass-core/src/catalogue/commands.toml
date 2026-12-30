@@ -246,11 +246,12 @@ display_name = "OcNOS SP"
 disable_paging = "terminal length 0"
 prompt = '[\w\.\-]+[>#]'
 # OcNOS SP uses an explicit address-family keyword for ICMP probes.
-# The platform's standard ping command defaults to five probes.
-ping_v4 = "ping ip {target}"
-ping_v6 = "ping ipv6 {target}"
-ping_source_v4 = "ping ip {target} source-ip {source}"
-ping_source_v6 = "ping ipv6 {target} source-ip {source}"
+# Use a finite probe count so the SSH command returns instead of running
+# continuously. OcNOS SP supports the explicit count keyword for both families.
+ping_v4 = "ping ip {target} count 10"
+ping_v6 = "ping ipv6 {target} count 10"
+ping_source_v4 = "ping ip {target} count 10 source-ip {source}"
+ping_source_v6 = "ping ipv6 {target} count 10 source-ip {source}"
 traceroute_v4 = "traceroute ip {target}"
 traceroute_v6 = "traceroute ipv6 {target}"
 bgp_route_ip_v4 = "show ip bg {target}"
