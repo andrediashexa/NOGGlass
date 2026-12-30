@@ -244,7 +244,7 @@ bgp_summary = "show bgp summary"
 [ocnos_sp]
 display_name = "OcNOS SP"
 disable_paging = "terminal length 0"
-prompt = '[\\w\\.\\-]+[>#]'
+prompt = '[\w\.\-]+[>#]'
 bgp_route_ip_v4 = "show ip bg {target}"
 bgp_route_ip_v6 = "show ip bg {target}"
 bgp_route_v4 = "show ip bg {network}/{prefix_len}"
