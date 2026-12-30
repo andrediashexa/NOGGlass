@@ -64,7 +64,6 @@ impl VendorDriver for OcNosSpDriver {
                 origin: None,
                 communities: Vec::new(),
                 rpki: RpkiValidation::default(),
-                igp_metric: number_after(&text, &["igp metric"]),
             };
 
             if let Some(value) = value_after(&text, &["as_path:", "as path:", "as-path:"]) {
@@ -102,7 +101,7 @@ impl VendorDriver for OcNosSpDriver {
             }
 
             if path.next_hop.is_none() && path.as_path.is_empty() &&
-                path.local_pref.is_none() && path.igp_metric.is_none() {
+                path.local_pref.is_none() {
                 unreadable += 1;
             } else {
                 paths.push(path);
