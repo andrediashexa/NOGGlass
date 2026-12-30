@@ -1,13 +1,10 @@
 use crate::driver::{
-    BgpPath, BgpRouteResult, BgpSummaryResult, Community, DriverError, Origin, PingResult,
-    TracerouteResult, VendorDriver,
+    parse_network, BgpPath, BgpRouteResult, BgpSummaryResult, Community, DriverError, Origin,
+    PingResult, RpkiValidation, TracerouteResult, VendorDriver,
 };
 use std::net::IpAddr;
 
-/// Driver for OcNOS Service Provider (SP).
-///
-/// OcNOS prints one detailed block per BGP path. The parser deliberately keeps
-/// next-hop separate from the "from" peer and ignores RR-only metadata.
+/// Read-only BGP route parser for OcNOS Service Provider.
 pub struct OcNosSpDriver;
 
 impl VendorDriver for OcNosSpDriver {
@@ -23,97 +20,99 @@ impl VendorDriver for OcNosSpDriver {
 
     fn parse_bgp_route(&self, raw: &str) -> Result<BgpRouteResult, DriverError> {
         if raw.trim().is_empty() { return Err(DriverError::EmptyResponse); }
+
         let prefix = raw.lines().find_map(|line| {
-            let lower = line.to_ascii_lowercase();
-            if lower.contains("prefix") || lower.contains("network") || lower.contains("route") {
-                line.split_whitespace().find_map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != ':' && c != '/').parse().ok())
-            } else { None }
+            line.split_whitespace().find_map(|word| {
+                let candidate = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != ':' && c != '/');
+                if candidate.contains('/') { parse_network(candidate) } else { None }
+            })
         });
 
-        let mut chunks: Vec<Vec<&str>> = Vec::new();
-        let mut current: Vec<&str> = Vec::new();
+        // OcNOS emits one path record at a time. Recognise explicit path labels
+        // and the AS-path attribute as record boundaries; RR metadata is never
+        // used as a path or next-hop source.
+        let mut blocks: Vec<Vec<&str>> = Vec::new();
+        let mut block = Vec::new();
         for line in raw.lines() {
             let t = line.trim();
-            let starts_path = (t.to_ascii_lowercase().starts_with("path") &&
-                t.chars().skip_4().any(|c| c.is_ascii_digit())) ||
-                t.to_ascii_lowercase().starts_with("path #");
-            if starts_path && !current.is_empty() {
-                chunks.push(std::mem::take(&mut current));
+            let lower = t.to_ascii_lowercase();
+            let boundary = lower.starts_with("path #") ||
+                (lower.starts_with("path ") && lower[5..].chars().next().is_some_and(|c| c.is_ascii_digit())) ||
+                lower.starts_with("as_path:") || lower.starts_with("as path:");
+            if boundary && !block.is_empty() {
+                blocks.push(std::mem::take(&mut block));
             }
-            if !t.is_empty() { current.push(line); }
+            if !t.is_empty() { block.push(line); }
         }
-        if !current.is_empty() { chunks.push(current); }
-
-        // If this software release does not print explicit path headings, split
-        // on AS_PATH headings. This is intentionally conservative: no invented
-        // default path is returned when attributes cannot be read.
-        if chunks.len() <= 1 {
-            let mut split: Vec<Vec<&str>> = Vec::new();
-            let mut block: Vec<&str> = Vec::new();
-            for line in raw.lines() {
-                let l = line.to_ascii_lowercase();
-                let is_as_path = l.contains("as_path") || l.trim_start().starts_with("as path");
-                if is_as_path && !block.is_empty() {
-                    split.push(std::mem::take(&mut block));
-                }
-                block.push(line);
-            }
-            if !block.is_empty() { split.push(block); }
-            if !split.is_empty() { chunks = split; }
-        }
+        if !block.is_empty() { blocks.push(block); }
 
         let mut paths = Vec::new();
         let mut unreadable = 0usize;
-        for chunk in chunks {
-            let text = chunk.join("\n");
-            let mut path = BgpPath::default();
-            path.prefix = prefix;
-            path.is_best = contains_any(&text, &["best", "best path", "selected"]);
-            path.is_valid = if contains_any(&text, &["valid", "*>", "* "]) { Some(true) } else { None };
-            if contains_any(&text, &["internal", " ibgp"]) { /* internal flag is not in the shared model */ }
-            if let Some(value) = capture_number(&text, &["localpref", "local pref", "local preference"]) { path.local_pref = Some(value); }
-            if let Some(value) = capture_number(&text, &["metric"]) { path.med = Some(value); }
-            if let Some(aspath) = capture_after(&text, &["as_path:", "as path:", "as-path:"]) {
-                path.as_path = aspath.split_whitespace().filter_map(|s| s.parse::<u32>().ok()).collect();
-            } else if let Some(aspath) = text.lines().find(|l| l.to_ascii_lowercase().contains("as_path") || l.to_ascii_lowercase().contains("as path")) {
-                path.as_path = aspath.split(|c: char| c == ':' || c == '=').nth(1).unwrap_or("").split_whitespace().filter_map(|s| s.parse::<u32>().ok()).collect();
+        for lines in blocks {
+            let text = lines.join("\n");
+            let mut path = BgpPath {
+                prefix,
+                next_hop: None,
+                peer: None,
+                is_best: has_flag(&text, "best"),
+                is_valid: Some(has_flag(&text, "valid")),
+                as_path: Vec::new(),
+                local_pref: number_after(&text, &["localpref", "local pref", "local preference"]),
+                med: number_after(&text, &["med"]),
+                weight: number_after(&text, &["weight"]),
+                age: None,
+                origin: None,
+                communities: Vec::new(),
+                rpki: RpkiValidation::default(),
+                igp_metric: number_after(&text, &["igp metric"]),
+            };
+
+            if let Some(value) = value_after(&text, &["as_path:", "as path:", "as-path:"]) {
+                path.as_path = value.split_whitespace().filter_map(|s| s.parse::<u32>().ok()).collect();
             }
-            if let Some(line) = text.lines().find(|l| l.to_ascii_lowercase().contains("nexthop") || l.to_ascii_lowercase().contains("next hop")) {
+            if let Some(line) = lines.iter().find(|line| {
+                let l = line.to_ascii_lowercase();
+                l.contains("nexthop") || l.contains("next hop")
+            }) {
                 path.next_hop = parse_next_hop(line);
             }
-            if let Some(line) = text.lines().find(|l| l.to_ascii_lowercase().contains("origin")) {
-                let lower = line.to_ascii_lowercase();
-                path.origin = if lower.contains("igp") { Some(Origin::Igp) }
-                    else if lower.contains("egp") { Some(Origin::Egp) }
-                    else if lower.contains("incomplete") { Some(Origin::Incomplete) } else { None };
+            if let Some(line) = lines.iter().find(|line| line.to_ascii_lowercase().contains("origin")) {
+                let l = line.to_ascii_lowercase();
+                path.origin = if l.contains("incomplete") { Some(Origin::Incomplete) }
+                    else if l.contains("egp") { Some(Origin::Egp) }
+                    else if l.contains("igp") { Some(Origin::Igp) } else { None };
+                // On OcNOS "metric" on the Origin line is MED, not IGP metric.
+                if path.med.is_none() { path.med = number_after(line, &["metric"]); }
             }
-            for line in text.lines() {
+
+            for line in &lines {
                 let lower = line.to_ascii_lowercase();
-                if lower.contains("community") && !lower.contains("large community") {
-                    if let Some((_, values)) = line.split_once(':') {
-                        for value in values.split_whitespace() {
-                            if value.contains(':') { path.communities.push(Community::parse(value.trim_matches(','))); }
+                if lower.contains("large community") || lower.contains("community") {
+                    let is_large = lower.contains("large community");
+                    for token in line.split_whitespace() {
+                        let token = token.trim_matches(|c: char| c == ',' || c == '[' || c == ']');
+                        let colons = token.matches(':').count();
+                        if (!is_large && colons == 1) || (is_large && colons == 2) {
+                            if token.chars().all(|c| c.is_ascii_digit() || c == ':') {
+                                path.communities.push(Community::parse(token));
+                            }
                         }
                     }
                 }
-                if lower.contains("large community") {
-                    if let Some((_, values)) = line.split_once(':') {
-                        for value in values.split_whitespace() {
-                            if value.matches(':').count() == 2 { path.communities.push(Community::parse(value.trim_matches(','))); }
-                        }
-                    }
-                }
             }
-            if path.next_hop.is_none() && path.as_path.is_empty() && path.local_pref.is_none() {
+
+            if path.next_hop.is_none() && path.as_path.is_empty() &&
+                path.local_pref.is_none() && path.igp_metric.is_none() {
                 unreadable += 1;
-            } else { paths.push(path); }
+            } else {
+                paths.push(path);
+            }
         }
+
         if paths.is_empty() {
             return Err(DriverError::ParseError("OcNOS BGP output contained no readable path attributes".into()));
         }
-        let mut result = BgpRouteResult::new(paths, raw);
-        if unreadable > 0 { result = result.partial(unreadable); }
-        Ok(result)
+        Ok(BgpRouteResult::new(paths, raw).partial(unreadable))
     }
 
     fn parse_bgp_summary(&self, _raw: &str) -> Result<BgpSummaryResult, DriverError> {
@@ -121,12 +120,11 @@ impl VendorDriver for OcNosSpDriver {
     }
 }
 
-fn contains_any(text: &str, needles: &[&str]) -> bool {
-    let lower = text.to_ascii_lowercase();
-    needles.iter().any(|n| lower.contains(n))
+fn has_flag(text: &str, flag: &str) -> bool {
+    text.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == flag)
 }
 
-fn capture_after<'a>(text: &'a str, keys: &[&str]) -> Option<&'a str> {
+fn value_after<'a>(text: &'a str, keys: &[&str]) -> Option<&'a str> {
     for line in text.lines() {
         let lower = line.to_ascii_lowercase();
         for key in keys {
@@ -138,16 +136,20 @@ fn capture_after<'a>(text: &'a str, keys: &[&str]) -> Option<&'a str> {
     None
 }
 
-fn capture_number(text: &str, keys: &[&str]) -> Option<u32> {
-    capture_after(text, keys)?.split_whitespace().find_map(|s| s.trim_matches(|c: char| !c.is_ascii_digit()).parse().ok())
+fn number_after(text: &str, keys: &[&str]) -> Option<u32> {
+    value_after(text, keys)?.split_whitespace()
+        .find_map(|s| s.trim_matches(|c: char| !c.is_ascii_digit()).parse().ok())
 }
 
 fn parse_next_hop(line: &str) -> Option<IpAddr> {
-    // OcNOS IPv6 variants: "IPv6=(global) Link-local=(fe80::...)" or
-    // "global(link-local)". Prefer the globally routable address.
+    // OcNOS IPv6 variants:
+    // Nexthop: IPv6=(global) Link-local=(fe80::...)
+    // Nexthop: global(link-local)
     if let Some(i) = line.find("IPv6=(") {
         let rest = &line[i + 6..];
-        if let Some(end) = rest.find(')') { if let Ok(ip) = rest[..end].parse() { return Some(ip); } }
+        if let Some(end) = rest.find(')') {
+            if let Ok(ip) = rest[..end].parse() { return Some(ip); }
+        }
     }
     let value = line.split_once(':').map(|(_, v)| v).unwrap_or(line);
     for token in value.split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',' || c == '=') {
@@ -163,13 +165,18 @@ mod tests {
 
     #[test]
     fn ipv6_next_hop_prefers_global_over_link_local() {
-        let line = "Nexthop: IPv6=(2001:4860:1:1::2fda) Link-local=(fe80::2e4c:15ff:fe5a:685a)";
-        assert_eq!(parse_next_hop(line).unwrap().to_string(), "2001:4860:1:1::2fda");
+        assert_eq!(
+            parse_next_hop("Nexthop: IPv6=(2001:4860:1:1::2fda) Link-local=(fe80::2e4c:15ff:fe5a:685a)").unwrap().to_string(),
+            "2001:4860:1:1::2fda"
+        );
+        assert_eq!(
+            parse_next_hop("Nexthop: 2001:4860:1:1::2fda(fe80::2e4c:15ff:fe5a:685a)").unwrap().to_string(),
+            "2001:4860:1:1::2fda"
+        );
     }
 
     #[test]
-    fn does_not_treat_peer_or_rr_metadata_as_next_hop() {
-        let line = "Nexthop: 2a02:28e8:1:ff20::43:1";
-        assert_eq!(parse_next_hop(line).unwrap().to_string(), "2a02:28e8:1:ff20::43:1");
+    fn does_not_read_from_peer_as_next_hop() {
+        assert_eq!(parse_next_hop("Nexthop: 2a02:28e8:1:ff20::43:1").unwrap().to_string(), "2a02:28e8:1:ff20::43:1");
     }
 }
