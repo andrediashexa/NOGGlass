@@ -59,6 +59,7 @@ impl VendorDriver for OcNosSpDriver {
                 as_path: Vec::new(),
                 local_pref: number_after(&text, &["localpref", "local pref", "local preference"]),
                 med: number_after(&text, &["med"]),
+                igp_metric: number_after(&text, &["igp metric"]),
                 weight: number_after(&text, &["weight"]),
                 age: None,
                 origin: None,
