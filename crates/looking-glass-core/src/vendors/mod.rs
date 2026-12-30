@@ -8,6 +8,7 @@ pub mod juniper;
 pub mod mikrotik;
 pub mod mock;
 pub mod nokia;
+pub mod ocnos_sp;
 
 pub use arista::AristaDriver;
 pub use bird::BirdDriver;
@@ -19,3 +20,4 @@ pub use juniper::JuniperDriver;
 pub use mikrotik::MikrotikDriver;
 pub use mock::{MockDriver, MOCK_VENDOR};
 pub use nokia::NokiaSrosDriver;
+pub use ocnos_sp::OcNosSpDriver;
